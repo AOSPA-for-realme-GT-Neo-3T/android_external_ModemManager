@@ -1039,7 +1039,9 @@ mm_base_manager_start (MMBaseManager *self,
 #else
     start_netlink_uevent_monitor (self);
     coldplug_scan_class (self, "wwan", NULL);
+    /* Match the netlink uevent filter: IPA data netdevs are rmnet_ipa*, not wwan*. */
     coldplug_scan_class (self, "net", "wwan");
+    coldplug_scan_class (self, "net", "rmnet");
 #endif
 }
 
