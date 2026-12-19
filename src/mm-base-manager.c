@@ -957,14 +957,18 @@ netlink_uevent_cb (GIOChannel   *source,
     }
 
     if (action && subsystem &&
-        (g_str_equal (action, "add") || g_str_equal (action, "remove")) &&
+        (g_str_equal (action, "add") || g_str_equal (action, "bind") || g_str_equal (action, "remove")) &&
         (g_str_equal (subsystem, "wwan") || g_str_equal (subsystem, "net"))) {
         const gchar *name = devname ? devname : (iface ? iface : (devpath ? strrchr (devpath, '/') : NULL));
         if (name && name[0] == '/')
             name++;
-        if (name && (g_str_equal (subsystem, "wwan") || g_str_has_prefix (name, "wwan") || g_str_has_prefix (name, "rmnet"))) {
+        /* qmapmuxN.M is the rmnet mux link created on top of rmnet_ipa*. */
+        if (name && (g_str_equal (subsystem, "wwan") ||
+                     g_str_has_prefix (name, "wwan") ||
+                     g_str_has_prefix (name, "rmnet") ||
+                     g_str_has_prefix (name, "qmapmux"))) {
             mm_obj_dbg (self, "netlink uevent: %s %s/%s", action, subsystem, name);
-            if (g_str_equal (action, "add")) {
+            if (g_str_equal (action, "add") || g_str_equal (action, "bind")) {
                 /* Wait 500ms for ueventd to finish creating /dev/<name> */
                 DelayedUevent *du = g_new0 (DelayedUevent, 1);
                 du->self = g_object_ref (self);
@@ -1042,6 +1046,7 @@ mm_base_manager_start (MMBaseManager *self,
     /* Match the netlink uevent filter: IPA data netdevs are rmnet_ipa*, not wwan*. */
     coldplug_scan_class (self, "net", "wwan");
     coldplug_scan_class (self, "net", "rmnet");
+    coldplug_scan_class (self, "net", "qmapmux");
 #endif
 }
 
