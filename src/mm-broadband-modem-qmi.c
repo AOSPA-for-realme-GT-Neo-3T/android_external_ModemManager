@@ -925,17 +925,43 @@ try_activate_gw_provisioning (MMBroadbandModemQmi             *self,
 
     for (i = 0; i < cards->len; i++) {
         QmiMessageUimGetCardStatusOutputCardStatusCardsElement *card;
-        QmiMessageUimGetCardStatusOutputCardStatusCardsElementApplicationsElementV2 *app;
+        QmiMessageUimGetCardStatusOutputCardStatusCardsElementApplicationsElementV2 *app = NULL;
         QmiMessageUimChangeProvisioningSessionInput *input;
+        gint chosen = -1;
+        gboolean chosen_is_sim = FALSE;
+        guint j;
 
         card = &g_array_index (cards, QmiMessageUimGetCardStatusOutputCardStatusCardsElement, i);
         if (card->card_state != QMI_UIM_CARD_STATE_PRESENT || !card->applications || card->applications->len == 0)
             continue;
 
-        app = &g_array_index (card->applications,
-                              QmiMessageUimGetCardStatusOutputCardStatusCardsElementApplicationsElementV2, 0);
-        if (!app->application_identifier_value || app->application_identifier_value->len == 0)
+        /* CSIM is often listed first. The GW session has to be the USIM. */
+        for (j = 0; j < card->applications->len; j++) {
+            QmiMessageUimGetCardStatusOutputCardStatusCardsElementApplicationsElementV2 *candidate;
+
+            candidate = &g_array_index (card->applications,
+                                        QmiMessageUimGetCardStatusOutputCardStatusCardsElementApplicationsElementV2, j);
+            if (!candidate->application_identifier_value || candidate->application_identifier_value->len == 0)
+                continue;
+            if (candidate->type == QMI_UIM_CARD_APPLICATION_TYPE_USIM) {
+                chosen = (gint) j;
+                break;
+            }
+            if (candidate->type == QMI_UIM_CARD_APPLICATION_TYPE_SIM) {
+                chosen = (gint) j;
+                chosen_is_sim = TRUE;
+                continue;
+            }
+            if (chosen < 0 || !chosen_is_sim) {
+                chosen = (gint) j;
+                chosen_is_sim = FALSE;
+            }
+        }
+        if (chosen < 0)
             continue;
+
+        app = &g_array_index (card->applications,
+                              QmiMessageUimGetCardStatusOutputCardStatusCardsElementApplicationsElementV2, chosen);
 
         mm_obj_msg (self, "activating primary GW provisioning session on slot %u...", i + 1);
         input = qmi_message_uim_change_provisioning_session_input_new ();
