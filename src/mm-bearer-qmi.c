@@ -21,6 +21,7 @@
 #include <unistd.h>
 #include <string.h>
 #include <ctype.h>
+#include <net/if.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
 
@@ -1714,6 +1715,37 @@ main_interface_up_ready (MMPortNet    *link,
     connect_context_step (task);
 }
 
+#if defined __ANDROID__ && defined WITH_QRTR && !defined WITH_UDEV
+/* A missed uevent must not create an unverified port. Only use the exact
+ * netdev returned by the completed QMI link request. RMNET reports the
+ * lower device's interface index via iflink. */
+static gboolean
+android_mux_parent_matches (const gchar *child, const gchar *prefix, const gchar *parent)
+{
+    g_autofree gchar *path = NULL;
+    g_autofree gchar *contents = NULL;
+    guint             lower;
+    guint             upper;
+    guint64           iflink;
+
+    if (!prefix || !g_str_has_prefix (prefix, "qmapmux") ||
+        !child || !g_str_has_prefix (child, prefix) ||
+        !parent || !g_str_has_prefix (parent, "mhi_hwip"))
+        return FALSE;
+
+    upper = if_nametoindex (child);
+    lower = if_nametoindex (parent);
+    if (!upper || !lower || upper == lower)
+        return FALSE;
+
+    path = g_build_filename ("/sys/class/net", child, "iflink", NULL);
+    return (g_file_get_contents (path, &contents, NULL, NULL) &&
+            g_ascii_string_to_unsigned (g_strstrip (contents), 10, 1, G_MAXUINT, &iflink, NULL) &&
+            iflink == lower &&
+            if_nametoindex (child) == upper);
+}
+#endif
+
 static void
 wait_link_port_ready (MMBaseModem  *modem,
                       GAsyncResult *res,
@@ -1725,6 +1757,20 @@ wait_link_port_ready (MMBaseModem  *modem,
     ctx = g_task_get_task_data (task);
 
     ctx->link = mm_base_modem_wait_link_port_finish (modem, res, &error);
+#if defined __ANDROID__ && defined WITH_QRTR && !defined WITH_UDEV
+    if (!ctx->link &&
+        g_error_matches (error, MM_CORE_ERROR, MM_CORE_ERROR_NOT_FOUND) &&
+        mm_port_get_subsys (MM_PORT (ctx->qmi)) == MM_PORT_SUBSYS_QRTR &&
+        android_mux_parent_matches (ctx->link_name, ctx->link_prefix_hint,
+                                    mm_port_get_device (ctx->data))) {
+        /* Let the regular bearer cleanup own this ephemeral link. Never
+         * cache it in the modem, since a later request may reuse its name. */
+        ctx->link = MM_PORT (mm_port_net_new (ctx->link_name));
+        g_clear_error (&error);
+        mm_obj_msg (ctx->self, "verified QMAP link via kernel parent after missed event");
+    } else if (ctx->link && g_str_has_prefix (ctx->link_name, "qmapmux"))
+        mm_obj_msg (ctx->self, "QMAP link discovered by port monitor");
+#endif
     if (!ctx->link) {
         complete_connect (task, NULL, error);
         return;
@@ -2081,8 +2127,11 @@ connect_context_step (GTask *task)
             return;
         }
 
-        /* If mux id given, bind mux data port */
-        if (ctx->sio_port_failed || ctx->mux_id != QMI_DEVICE_MUX_ID_UNBOUND) {
+        /* If mux id given, bind mux data port. Over QRTR the client has no
+         * data port of its own, so it needs this even without multiplexing. */
+        if (ctx->sio_port_failed || ctx->mux_id != QMI_DEVICE_MUX_ID_UNBOUND ||
+            (ctx->endpoint.type == QMI_DATA_ENDPOINT_TYPE_PCIE &&
+             mm_port_get_subsys (MM_PORT (ctx->qmi)) == MM_PORT_SUBSYS_QRTR)) {
             g_autoptr(QmiMessageWdsBindMuxDataPortInput) input = NULL;
 
             mm_obj_dbg (self, "binding to mux id %d", ctx->mux_id);
@@ -2226,8 +2275,11 @@ connect_context_step (GTask *task)
             return;
         }
 
-        /* If mux id given, bind mux data port */
-        if (ctx->sio_port_failed || ctx->mux_id != QMI_DEVICE_MUX_ID_UNBOUND) {
+        /* If mux id given, bind mux data port. Over QRTR the client has no
+         * data port of its own, so it needs this even without multiplexing. */
+        if (ctx->sio_port_failed || ctx->mux_id != QMI_DEVICE_MUX_ID_UNBOUND ||
+            (ctx->endpoint.type == QMI_DATA_ENDPOINT_TYPE_PCIE &&
+             mm_port_get_subsys (MM_PORT (ctx->qmi)) == MM_PORT_SUBSYS_QRTR)) {
             g_autoptr(QmiMessageWdsBindMuxDataPortInput) input = NULL;
 
             mm_obj_dbg (self, "binding to mux id %d", ctx->mux_id);
@@ -2443,6 +2495,12 @@ load_settings_from_bearer (MMBearerQmi         *self,
             ctx->multiplex = MM_BEARER_MULTIPLEX_SUPPORT_REQUESTED;
         else if (!g_strcmp0 (data_port_driver, "ipa"))
             ctx->multiplex = MM_BEARER_MULTIPLEX_SUPPORT_REQUIRED;
+        /* A modem on MHI with QMI over QRTR has a single data channel. The
+         * IMS connection of 81voltd and the internet connection only fit on
+         * it together when both are multiplexed. */
+        else if (!g_strcmp0 (data_port_driver, "mhi_net") &&
+                 mm_port_get_subsys (MM_PORT (ctx->qmi)) == MM_PORT_SUBSYS_QRTR)
+            ctx->multiplex = MM_BEARER_MULTIPLEX_SUPPORT_REQUESTED;
         else
             ctx->multiplex = MM_BEARER_MULTIPLEX_SUPPORT_NONE;
     }
