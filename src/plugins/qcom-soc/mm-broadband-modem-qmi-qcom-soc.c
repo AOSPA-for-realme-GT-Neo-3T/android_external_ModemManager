@@ -111,6 +111,34 @@ peek_port_qmi_for_data_ipa (MMBroadbandModemQmi  *self,
 }
 
 static MMPortQmi *
+peek_port_qmi_for_data_mhi (MMBroadbandModemQmi  *self,
+                            MMPort               *data,
+                            MMQmiDataEndpoint    *out_endpoint,
+                            GError              **error)
+{
+    MMPortQmi *found = NULL;
+
+    /* A modem on MHI with QMI over QRTR: any QMI port manages the network
+     * interface, and the data port is not implied by the control channel */
+
+    found = mm_broadband_modem_qmi_peek_port_qmi (self);
+
+    if (!found)
+        g_set_error (error,
+                     MM_CORE_ERROR,
+                     MM_CORE_ERROR_NOT_FOUND,
+                     "Couldn't find any QMI port for 'net/%s'",
+                     mm_port_get_device (data));
+    else if (out_endpoint) {
+        out_endpoint->type = QMI_DATA_ENDPOINT_TYPE_PCIE;
+        out_endpoint->interface_number = 4;
+        out_endpoint->sio_port = QMI_SIO_PORT_NONE;
+    }
+
+    return found;
+}
+
+static MMPortQmi *
 peek_port_qmi_for_data (MMBroadbandModemQmi  *self,
                         MMPort               *data,
                         MMQmiDataEndpoint    *out_endpoint,
@@ -130,6 +158,9 @@ peek_port_qmi_for_data (MMBroadbandModemQmi  *self,
 
     if (g_strcmp0 (net_port_driver, "bam-dmux") == 0)
         return peek_port_qmi_for_data_bam_dmux (self, data, out_endpoint, error);
+
+    if (g_strcmp0 (net_port_driver, "mhi_net") == 0)
+        return peek_port_qmi_for_data_mhi (self, data, out_endpoint, error);
 
     g_set_error (error,
                  MM_CORE_ERROR,

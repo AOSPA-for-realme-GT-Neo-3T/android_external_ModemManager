@@ -2478,6 +2478,19 @@ qmi_device_new_ready (GObject *unused,
     port_open_step (task);
 }
 
+/* This Android image has libqmi's native QRTR endpoint but no qmi-proxy.
+ * Keep proxy ownership for file-backed devices. In particular, do not
+ * open a second direct control port on the same modem through WWAN. */
+static QmiDeviceOpenFlags
+base_open_flags (MMPortQmi *self)
+{
+#if defined __ANDROID__ && defined WITH_QRTR
+    if (self->priv->node)
+        return QMI_DEVICE_OPEN_FLAGS_VERSION_INFO;
+#endif
+    return QMI_DEVICE_OPEN_FLAGS_VERSION_INFO | QMI_DEVICE_OPEN_FLAGS_PROXY;
+}
+
 static void
 port_open_step (GTask *task)
 {
@@ -2524,7 +2537,8 @@ port_open_step (GTask *task)
 
 #if defined WITH_QRTR
         if (self->priv->node) {
-            mm_obj_dbg (self, "Creating QMI device from QRTR node...");
+            mm_obj_info (self, "QRTR node %u QMI transport: %s", qrtr_node_get_id (self->priv->node),
+                         (base_open_flags (self) & QMI_DEVICE_OPEN_FLAGS_PROXY) ? "proxy" : "direct");
             qmi_device_new_from_node (self->priv->node,
                                       g_task_get_cancellable (task),
                                       (GAsyncReadyCallback) qmi_device_new_ready,
@@ -2553,7 +2567,7 @@ port_open_step (GTask *task)
             g_autofree gchar   *open_flags_str = NULL;
 
             /* Now open the QMI device without any data format CTL flag */
-            open_flags = (QMI_DEVICE_OPEN_FLAGS_VERSION_INFO | QMI_DEVICE_OPEN_FLAGS_PROXY);
+            open_flags = base_open_flags (self);
             open_flags_str = qmi_device_open_flags_build_string_from_mask (open_flags);
             mm_obj_dbg (self, "Opening device with flags: %s...", open_flags_str);
             qmi_device_open (ctx->device,
@@ -2599,8 +2613,7 @@ port_open_step (GTask *task)
         g_autofree gchar   *open_flags_str = NULL;
 
         /* Common open flags */
-        open_flags = (QMI_DEVICE_OPEN_FLAGS_VERSION_INFO |
-                      QMI_DEVICE_OPEN_FLAGS_PROXY        |
+        open_flags = (base_open_flags (self) |
                       QMI_DEVICE_OPEN_FLAGS_NET_NO_QOS_HEADER);
 
         ctx->kernel_data_modes = load_current_kernel_data_modes (self, ctx->device);

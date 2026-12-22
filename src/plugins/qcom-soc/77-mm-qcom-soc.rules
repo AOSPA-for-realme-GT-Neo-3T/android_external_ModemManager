@@ -2,6 +2,9 @@
 
 ACTION!="add|change|move|bind", GOTO="mm_qcom_soc_end"
 
+# Group SDX55 IP_HW0 with the QRTR control port. Leave IP_SW0 alone.
+SUBSYSTEM=="net", KERNEL=="mhi_hwip*", DRIVERS=="mhi_net", ATTRS{vendor}=="17cb", ATTRS{device}=="0306", GOTO="mm_qcom_soc_process"
+
 # Process only known wwan, net and rpmsg ports
 SUBSYSTEM=="net",   DRIVERS=="bam-dmux",      GOTO="mm_qcom_soc_process"
 SUBSYSTEM=="net",   DRIVERS=="ipa",           GOTO="mm_qcom_soc_process"
