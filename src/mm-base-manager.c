@@ -920,6 +920,19 @@ delayed_uevent_cb (gpointer user_data)
 }
 
 static gboolean
+android_wwan_event (const gchar *subsystem, const gchar *name)
+{
+    /* A multiplexed link is created after coldplug. Its netdev name is
+     * qmapmux<modem>.<index>, distinct from the rmnet driver name. */
+    return name && (g_str_equal (subsystem, "wwan") ||
+                    (g_str_equal (subsystem, "net") &&
+                     (g_str_has_prefix (name, "wwan") ||
+                      g_str_has_prefix (name, "rmnet") ||
+                      g_str_has_prefix (name, "mhi_hwip") ||
+                      g_str_has_prefix (name, "qmapmux"))));
+}
+
+static gboolean
 netlink_uevent_cb (GIOChannel   *source,
                    GIOCondition  condition,
                    gpointer      user_data)
@@ -962,7 +975,7 @@ netlink_uevent_cb (GIOChannel   *source,
         const gchar *name = devname ? devname : (iface ? iface : (devpath ? strrchr (devpath, '/') : NULL));
         if (name && name[0] == '/')
             name++;
-        if (name && (g_str_equal (subsystem, "wwan") || g_str_has_prefix (name, "wwan") || g_str_has_prefix (name, "rmnet"))) {
+        if (android_wwan_event (subsystem, name)) {
             mm_obj_dbg (self, "netlink uevent: %s %s/%s", action, subsystem, name);
             if (g_str_equal (action, "add")) {
                 /* Wait 500ms for ueventd to finish creating /dev/<name> */
@@ -1040,6 +1053,8 @@ mm_base_manager_start (MMBaseManager *self,
     start_netlink_uevent_monitor (self);
     coldplug_scan_class (self, "wwan", NULL);
     coldplug_scan_class (self, "net", "wwan");
+    /* Flashless SDX55: the QRTR control port needs its MHI data peer. */
+    coldplug_scan_class (self, "net", "mhi_hwip");
 #endif
 }
 

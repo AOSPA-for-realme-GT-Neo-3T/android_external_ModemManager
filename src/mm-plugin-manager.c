@@ -948,6 +948,20 @@ device_context_suggest_plugin (DeviceContext *device_context,
     g_list_free (listdup);
 }
 
+/* A flashless modem's MHI net interface may appear long before QRTR.
+ * Keep the paired net probe eligible for the next control-port event. */
+static gboolean
+wait_for_qrtr_control (MMKernelDevice *port)
+{
+#if defined __ANDROID__ && defined WITH_QRTR
+    return (g_strcmp0 (mm_kernel_device_get_subsystem (port), "net") == 0 &&
+            g_strcmp0 (mm_kernel_device_get_driver (port), "mhi_net") == 0 &&
+            mm_kernel_device_get_property_as_boolean (port, "ID_MM_QCOM_SOC"));
+#else
+    return FALSE;
+#endif
+}
+
 static void
 device_context_set_best_plugin (DeviceContext *device_context,
                                 PortContext   *port_context,
@@ -972,8 +986,11 @@ device_context_set_best_plugin (DeviceContext *device_context,
         mm_obj_dbg (self, "task %s: not supported by any plugin" ,
                     port_context->name);
 
-        /* Tell the device to ignore this port */
-        mm_device_ignore_port (device_context->device, port_context->port);
+        if (wait_for_qrtr_control (port_context->port))
+            mm_obj_info (self, "keeping %s for late QRTR discovery",
+                         mm_kernel_device_get_name (port_context->port));
+        else
+            mm_device_ignore_port (device_context->device, port_context->port);
 
         /* If this is the last valid probe which was running (i.e. the last one
          * not being deferred-until-suggested), cancel all remaining ones. */

@@ -685,12 +685,13 @@ port_qmi_open_ready (MMPortQmi    *port_qmi,
 
     is_qmi = mm_port_qmi_open_finish (port_qmi, res, &error);
     if (!is_qmi) {
-        mm_obj_dbg (self, "error checking QMI support: %s",
+        mm_obj_info (self, "error checking QMI support: %s",
                     error ? error->message : "unknown error");
         g_clear_error (&error);
     }
 
-    /* Set probing result */
+    if (is_qmi)
+        mm_obj_info (self, "QMI port opened successfully");
     mm_port_probe_set_result_qmi (self, is_qmi);
 
     mm_port_qmi_close (ctx->port_qmi,

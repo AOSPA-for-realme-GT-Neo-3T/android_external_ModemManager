@@ -53,39 +53,45 @@ log_object_build_id (MMLogObject *_self)
 
 /*****************************************************************************/
 
-typedef struct {
-    MMQrtrBusWatcher *self;
-    QrtrNode         *node;
-} DeviceContext;
-
+/* The flashless modem can advertise services after the initial lookup.
+ * Keep listening for the lifetime of the node. Only expose a control port
+ * when all three services are routable on the same node. */
 static void
-device_context_free (DeviceContext *ctx)
+check_services (QrtrNode          *node,
+                guint32            service,
+                MMQrtrBusWatcher *self)
 {
-    g_object_unref (ctx->self);
-    g_object_unref (ctx->node);
-    g_slice_free (DeviceContext, ctx);
-}
+    guint32  id = qrtr_node_get_id (node);
+    gpointer key = GUINT_TO_POINTER (id);
+    gint32   wds, nas, dms;
+    gboolean ready, published;
 
-static void
-qrtr_node_services_ready (QrtrNode      *node,
-                          GAsyncResult  *res,
-                          DeviceContext *ctx)
-{
-    guint32 node_id;
-
-    node_id = qrtr_node_get_id (node);
-    if (!qrtr_node_wait_for_services_finish (node, res, NULL)) {
-        mm_obj_dbg (ctx->self,
-                    "qrtr node %u doesn't have required services to be considered a control node",
-                    node_id);
-        g_hash_table_remove (ctx->self->priv->nodes, GUINT_TO_POINTER (node_id));
-        device_context_free (ctx);
+    if (service && service != QMI_SERVICE_WDS &&
+        service != QMI_SERVICE_NAS && service != QMI_SERVICE_DMS)
         return;
-    }
 
-    mm_obj_dbg (ctx->self, "qrtr services ready for node %u", node_id);
-    g_signal_emit (ctx->self, signals[QRTR_DEVICE_ADDED], 0, node_id);
-    device_context_free (ctx);
+    if (qrtr_bus_peek_node (self->priv->qrtr_bus, id) != node)
+        return;
+
+    wds = qrtr_node_lookup_port (node, QMI_SERVICE_WDS);
+    nas = qrtr_node_lookup_port (node, QMI_SERVICE_NAS);
+    dms = qrtr_node_lookup_port (node, QMI_SERVICE_DMS);
+    mm_obj_info (self, "qrtr node %u ports WDS=%d NAS=%d DMS=%d", id, wds, nas, dms);
+
+    ready = wds >= 0 && nas >= 0 && dms >= 0;
+    published = g_hash_table_contains (self->priv->nodes, key);
+    if (published == ready)
+        return;
+
+    if (ready) {
+        g_hash_table_insert (self->priv->nodes, key, g_object_ref (node));
+        mm_obj_msg (self, "qrtr services ready for node %u", id);
+        g_signal_emit (self, signals[QRTR_DEVICE_ADDED], 0, id);
+    } else {
+        g_hash_table_remove (self->priv->nodes, key);
+        mm_obj_msg (self, "qrtr control services lost on node %u", id);
+        g_signal_emit (self, signals[QRTR_DEVICE_REMOVED], 0, id);
+    }
 }
 
 static void
@@ -93,49 +99,18 @@ handle_qrtr_node_added (QrtrBus          *qrtr_bus,
                         guint32           node_id,
                         MMQrtrBusWatcher *self)
 {
-    g_autoptr(QrtrNode)      node = NULL;
-    g_autoptr(GArray)        services = NULL;
-    DeviceContext           *ctx;
-    static const QmiService  required_services[] = {
-        QMI_SERVICE_WDS,
-        QMI_SERVICE_NAS,
-        QMI_SERVICE_DMS
-    };
+    QrtrNode *node = qrtr_bus_peek_node (qrtr_bus, node_id);
 
-    mm_obj_dbg (self, "qrtr node %u added", node_id);
-
-    node = qrtr_bus_get_node (qrtr_bus, node_id);
-    if (!node) {
-        mm_obj_warn (self, "cannot find node %u", node_id);
+    if (!node)
         return;
-    }
 
-    if (g_hash_table_contains (self->priv->nodes, GUINT_TO_POINTER (node_id))) {
-        mm_obj_warn (self, "qrtr node %u was previously added", node_id);
-        return;
-    }
-
-    /* a full node reference now owned by the hash table */
-    g_hash_table_insert (self->priv->nodes, GUINT_TO_POINTER (node_id), g_object_ref (node));
-
-    mm_obj_dbg (self, "waiting for modem services on node %u", node_id);
-
-    /* Check if the node provides services to be sure the node represents a
-     * modem. */
-    services = g_array_sized_new (FALSE, FALSE, sizeof (QmiService), G_N_ELEMENTS (required_services));
-    g_array_append_vals (services, required_services, G_N_ELEMENTS (required_services));
-
-    /* Setup command context */
-    ctx       = g_slice_new0 (DeviceContext);
-    ctx->self = g_object_ref (self);
-    ctx->node = g_object_ref (node);
-
-    qrtr_node_wait_for_services (node,
-                                 services,
-                                 4000, /* ms */
-                                 NULL,
-                                 (GAsyncReadyCallback) qrtr_node_services_ready,
-                                 ctx);
+    /* A node seen in the initial snapshot may also have arrived by signal. */
+    g_signal_handlers_disconnect_by_func (node, check_services, self);
+    g_signal_connect_object (node, QRTR_NODE_SIGNAL_SERVICE_ADDED,
+                             G_CALLBACK (check_services), self, 0);
+    g_signal_connect_object (node, QRTR_NODE_SIGNAL_SERVICE_REMOVED,
+                             G_CALLBACK (check_services), self, 0);
+    check_services (node, 0, self);
 }
 
 static void
@@ -143,18 +118,12 @@ handle_qrtr_node_removed (QrtrBus          *qrtr_bus,
                           guint32           node_id,
                           MMQrtrBusWatcher *self)
 {
-    QrtrNode *node;
+    QrtrNode *node = qrtr_bus_peek_node (qrtr_bus, node_id);
 
-    node = qrtr_bus_get_node (qrtr_bus, node_id);
-    if (!node) {
-        mm_obj_warn (self, "cannot find node %u", node_id);
-        return;
-    }
-
-    g_hash_table_remove (self->priv->nodes, GUINT_TO_POINTER (node_id));
-    mm_obj_dbg (self, "qrtr node %u removed", node_id);
-
-    g_signal_emit (self, signals[QRTR_DEVICE_REMOVED], 0, node_id);
+    if (node)
+        g_signal_handlers_disconnect_by_func (node, check_services, self);
+    if (g_hash_table_remove (self->priv->nodes, GUINT_TO_POINTER (node_id)))
+        g_signal_emit (self, signals[QRTR_DEVICE_REMOVED], 0, node_id);
 }
 
 /*****************************************************************************/
@@ -224,11 +193,13 @@ qrtr_bus_ready (GObject      *source,
 
     self->priv->qrtr_bus = qrtr_bus_new_finish (res, &error);
     if (!self->priv->qrtr_bus) {
+        mm_obj_warn (self, "QRTR bus startup failed: %s", error->message);
         g_task_return_error (task, error);
         g_object_unref (task);
         return;
     }
 
+    mm_obj_msg (self, "QRTR bus started");
     /* Listen for bus events */
     self->priv->node_added_id = g_signal_connect (self->priv->qrtr_bus,
                                                   QRTR_BUS_SIGNAL_NODE_ADDED,
