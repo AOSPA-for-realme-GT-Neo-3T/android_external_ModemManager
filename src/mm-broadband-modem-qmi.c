@@ -2339,6 +2339,43 @@ power_event_report_indication_cb (QmiClientDms                      *client,
     }
 }
 
+/* DMS may explain an offline state even when Set Operating Mode only
+ * reports DeviceNotReady. Distinguish an absent TLV from an explicit no. */
+static void
+log_dms_power_status (MMBroadbandModemQmi                *self,
+                      QmiMessageDmsGetOperatingModeOutput *output)
+{
+    QmiDmsOperatingMode mode = QMI_DMS_OPERATING_MODE_UNKNOWN;
+    QmiDmsOfflineReason reason = 0;
+    gboolean restricted = FALSE;
+    gboolean has_reason, has_restricted;
+    g_autofree gchar *text = NULL;
+
+    qmi_message_dms_get_operating_mode_output_get_mode (output, &mode, NULL);
+    has_reason = qmi_message_dms_get_operating_mode_output_get_offline_reason (output, &reason, NULL);
+    has_restricted = qmi_message_dms_get_operating_mode_output_get_hardware_restricted_mode (output, &restricted, NULL);
+    if (has_reason)
+        text = qmi_dms_offline_reason_build_string_from_mask (reason);
+    mm_obj_info (self, "DMS power mode=%s reason=%s mask=0x%x restricted=%s",
+                 qmi_dms_operating_mode_get_string (mode),
+                 has_reason ? (text && *text ? text : "none") : "absent",
+                 (guint) reason, has_restricted ? (restricted ? "yes" : "no") : "absent");
+}
+
+static void
+dms_readback_ready (QmiClientDms *client, GAsyncResult *res, MMBroadbandModemQmi *self_ref)
+{
+    g_autoptr(MMBroadbandModemQmi) self = self_ref;
+    g_autoptr(QmiMessageDmsGetOperatingModeOutput) output = NULL;
+    g_autoptr(GError) error = NULL;
+
+    output = qmi_client_dms_get_operating_mode_finish (client, res, &error);
+    if (output && qmi_message_dms_get_operating_mode_output_get_result (output, &error))
+        log_dms_power_status (self, output);
+    else
+        mm_obj_info (self, "DMS power readback unavailable: %s", error ? error->message : "unknown");
+}
+
 static void
 dms_set_operating_mode_ready (QmiClientDms        *client,
                               GAsyncResult        *res,
@@ -2358,6 +2395,12 @@ dms_set_operating_mode_ready (QmiClientDms        *client,
 
     output = qmi_client_dms_set_operating_mode_finish (client, res, &error);
     if (!output || !qmi_message_dms_set_operating_mode_output_get_result (output, &error)) {
+        if (ctx->mode == QMI_DMS_OPERATING_MODE_ONLINE &&
+            g_error_matches (error, QMI_PROTOCOL_ERROR, QMI_PROTOCOL_ERROR_DEVICE_NOT_READY))
+            qmi_client_dms_get_operating_mode (client, NULL, 5, NULL,
+                                               (GAsyncReadyCallback) dms_readback_ready,
+                                               g_object_ref (self));
+
         /*
          * Some new devices, like the Dell DW5770, will return an internal error when
          * trying to bring the power mode to online.
@@ -2717,6 +2760,8 @@ dms_get_operating_mode_ready (QmiClientDms *client,
         QmiDmsOperatingMode mode = QMI_DMS_OPERATING_MODE_UNKNOWN;
 
         qmi_message_dms_get_operating_mode_output_get_mode (output, &mode, NULL);
+
+        log_dms_power_status (MM_BROADBAND_MODEM_QMI (g_task_get_source_object (task)), output);
 
         switch (mode) {
         case QMI_DMS_OPERATING_MODE_ONLINE:
@@ -13640,7 +13685,7 @@ reset_ports (MMBroadbandModemQmi *self,
     g_task_set_task_data (task, ctx, (GDestroyNotify)reset_ports_context_free);
 
     ctx->ports = mm_base_modem_find_ports (MM_BASE_MODEM (self),
-                                           MM_PORT_SUBSYS_UNKNOWN,
+                                           MM_PORT_SUBSYS_NET,
                                            MM_PORT_TYPE_NET);
 
     reset_next_port (task);

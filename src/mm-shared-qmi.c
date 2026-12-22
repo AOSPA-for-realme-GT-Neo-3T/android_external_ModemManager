@@ -3389,11 +3389,20 @@ uim_get_slot_status_ready (QmiClientUim *client,
         slot_status = &g_array_index (physical_slots, QmiPhysicalSlotStatusSlot, i);
         if (slot_status->physical_slot_status == QMI_UIM_SLOT_STATE_ACTIVE) {
             sim_active = TRUE;
-            ctx->active_logical_id = slot_status->logical_slot;
-            ctx->active_slot_number = i + 1;
+            /* An active UIM channel can belong to an empty physical tray.
+             * Preserve a fallback when all trays are empty, but never let an
+             * empty tray replace an active card discovered earlier. */
+            if (!ctx->active_slot_number ||
+                slot_status->physical_card_status == QMI_UIM_PHYSICAL_CARD_STATE_PRESENT) {
+                ctx->active_logical_id = slot_status->logical_slot;
+                ctx->active_slot_number = i + 1;
+            }
         }
 
-        if (!slot_status->iccid->len) {
+        /* Match update_sim_from_slot_status(): a residual ICCID alone is
+         * insufficient evidence that a card is physically present. */
+        if (slot_status->physical_card_status != QMI_UIM_PHYSICAL_CARD_STATE_PRESENT ||
+            !slot_status->iccid->len) {
             mm_obj_dbg (self, "not creating SIM object: no SIM in slot %u", i + 1);
             g_ptr_array_add (ctx->sim_slots, NULL);
             continue;
