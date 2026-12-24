@@ -178,6 +178,10 @@ port_timed_out_cb (MMPort       *port,
         mm_obj_err (self, "port %s timed out %u consecutive times, marking modem as invalid",
                     mm_port_get_device (MM_PORT (port)),
                     n_consecutive_timeouts);
+        /* A modem on the QRTR bus is soldered in, so nobody will plug it in
+         * again. Reprobe it, otherwise it's gone until the next restart. */
+        if (mm_port_get_subsys (port) == MM_PORT_SUBSYS_QRTR)
+            self->priv->reprobe = TRUE;
         g_cancellable_cancel (self->priv->cancellable);
         return;
     }
