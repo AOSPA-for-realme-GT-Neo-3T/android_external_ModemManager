@@ -12912,7 +12912,12 @@ enable (MMBaseModem         *self,
         return;
 
     case MM_MODEM_STATE_ENABLING:
-        g_assert_not_reached ();
+        /* The operation lock keeps two enabling operations apart, but one that
+         * was cancelled, because the modem was flagged as invalid, may leave
+         * this state behind. Just error out gracefully. */
+        g_task_return_new_error (task, MM_CORE_ERROR, MM_CORE_ERROR_WRONG_STATE,
+                                 "Cannot enable modem: an earlier attempt was cancelled");
+        g_object_unref (task);
         return;
 
     case MM_MODEM_STATE_ENABLED:
