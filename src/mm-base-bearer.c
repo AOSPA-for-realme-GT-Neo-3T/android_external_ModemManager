@@ -47,7 +47,8 @@
 
 #define BEARER_DEFERRED_UNREGISTRATION_TIMEOUT 15
 
-#define BEARER_STATS_UPDATE_TIMEOUT 30
+/* Nobody on Android reads these numbers, and every question wakes the modem */
+#define BEARER_STATS_UPDATE_TIMEOUT 900
 
 /* Initial connectivity check after 30s, then each 5s */
 #define BEARER_CONNECTION_MONITOR_INITIAL_TIMEOUT 30
